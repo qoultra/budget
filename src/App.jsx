@@ -1129,7 +1129,7 @@ function CloseMonthModal({ m, period, goals, contribs, onClose, onConfirm }) {
   const [move, setMove] = useState(leftover > 0 ? leftover.toFixed(2) : "");
   const [leftoverGoal, setLeftoverGoal] = useState(goals[0]?.id || "");
 
-  const [label, setLabel] = useState("");
+  const [periodLabel, setPeriodLabel] = useState("");
   const [income, setIncome] = useState("");
   const [obligations, setObligations] = useState([]);
   const [days, setDays] = useState("30");
@@ -1150,7 +1150,7 @@ function CloseMonthModal({ m, period, goals, contribs, onClose, onConfirm }) {
     await onConfirm({
       leftoverMove: moveToGoal,
       leftoverGoal: leftoverGoal || null,
-      np: { label, income, obligations, days, startSavings, startGoal: startGoal || null },
+      np: { label: periodLabel, income, obligations, days, startSavings, startGoal: startGoal || null },
     });
   };
 
@@ -1206,7 +1206,7 @@ function CloseMonthModal({ m, period, goals, contribs, onClose, onConfirm }) {
         </div>
 
         <div style={{ ...label, marginBottom: 10 }}>Новый месяц</div>
-        <Field label="Название (Сентябрь…)" value={label} type="text" onChange={setLabel} />
+        <Field label="Название (Сентябрь…)" value={periodLabel} type="text" onChange={setPeriodLabel} />
         <Field label="Пришла зарплата, € (полностью)" value={income} onChange={setIncome} />
 
         <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Обязательные расходы</div>
