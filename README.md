@@ -45,9 +45,29 @@ npm run dev
 Открой сайт → «Создать аккаунт» → e-mail + пароль. Дальше сессия сохраняется,
 данные синхронизируются между всеми твоими устройствами.
 
+## Быстрый ввод с iPhone (Shortcut)
+
+Serverless-функция `api/spend.js` принимает трату от iOS Shortcut.
+
+1. В Vercel → **Settings → Environment Variables** добавь:
+   `SUPABASE_SERVICE_ROLE_KEY` (Supabase → Project Settings → API → service_role),
+   `SPEND_USER_ID` (Authentication → Users → твой UUID),
+   `SPEND_TOKEN` (длинная случайная строка, например `openssl rand -hex 32`),
+   при желании `SPEND_TZ` (по умолчанию `Europe/Rome`). Передеплой.
+2. В Shortcuts: **Ask for Input** (число) → **Get Contents of URL**:
+   - URL `https://<твой-домен>/api/spend`, Method `POST`
+   - Headers: `Authorization: Bearer <SPEND_TOKEN>`
+   - Request Body JSON: `amount` = введённое число, `kind` = `day`
+     (для разового — `oneoff` и `name`, по желанию `need: false`, `planned: true`)
+3. Ответ `{"ok":true,...}` — трата уже в приложении (подтянется при открытии).
+
+Токен — личный ключ к твоему бюджету: храни его только в Vercel и в самом Shortcut.
+
 ## Файлы
 
-- `src/App.jsx` — вся логика: авторизация, расчёты, экраны.
+- `src/App.jsx` — вся логика: авторизация, экраны.
+- `src/math.js` — чистая математика бюджета (без React), её гоняет регрессионный тест.
+- `api/spend.js` — serverless-роут для быстрого ввода с iPhone.
 - `src/supabase.js` — клиент Supabase из env-переменных.
 - `supabase-schema.sql` — схема БД + RLS.
 - `public/` — manifest, service worker, иконки (замени `icon-*.png` на свои при желании).
