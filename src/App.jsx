@@ -485,6 +485,7 @@ function Tracker({ session, accent, setAccent }) {
       {showSettings && (
         <SettingsModal period={period} accent={accent} setAccent={setAccent} reserved={m.reservedSavings}
           uid={uid} setConfirm={setConfirm} onReopen={reopenPeriod}
+          onCloseMonth={() => { setShowSettings(false); setShowClose(true); }}
           onLogout={() => setConfirm({ title: "Выйти из аккаунта?", message: "Данные сохранены в облаке — при следующем входе всё будет на месте.", confirmText: "Выйти", onYes: () => supabase.auth.signOut() })}
           onClose={() => setShowSettings(false)} onSave={saveSettings} />
       )}
@@ -1011,7 +1012,7 @@ function HistoryView({ period, entries, m, onRemove }) {
 }
 
 // ---------- MODALS ----------
-function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, onReopen, onLogout, onClose, onSave }) {
+function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, onReopen, onCloseMonth, onLogout, onClose, onSave }) {
   const [draft, setDraft] = useState({
     label: period.label, income: period.income || "", totalDays: period.totalDays, startISO: period.startISO,
     obligations: (period.obligations && period.obligations.length ? period.obligations : []),
@@ -1027,12 +1028,26 @@ function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, o
   const oblSum = sumObl(draft.obligations);
   // та же формула, что coreLiving: доход − обязательные − взнос периода в копилку
   const living = inc > 0 ? Math.max(0, inc - oblSum - reserved) : period.livingBudget;
+  // правка дохода/обязательных/дат задним числом переписывает расклад уже идущего периода —
+  // это не «новый месяц», поэтому спрашиваем отдельно
+  const backdated = Math.abs(inc - (period.income || 0)) > 0.005
+    || Math.abs(oblSum - sumObl(period.obligations)) > 0.005
+    || String(draft.startISO) !== period.startISO
+    || (parseInt(draft.totalDays) || period.totalDays) !== period.totalDays;
+  const save = async () => { setSaving(true); await onSave(draft); };
+  const trySave = () => backdated
+    ? setConfirm({
+        title: "Переписать расклад текущего периода?",
+        message: "Доход, обязательные, старт или число дней изменятся задним числом — кольцо и остаток пересчитаются с начала периода. Если ты хотел начать новый месяц, нажми «Закрыть период» внизу.",
+        confirmText: "Переписать", danger: true, onYes: save,
+      })
+    : save();
 
   return (
     <div style={overlay} onClick={onClose}>
       <div style={{ ...modal, maxHeight: "88vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
-        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>Настройки периода</div>
-        <div style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>Заполни расклад — «на жизнь» посчитается само.</div>
+        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>Редактировать текущий период</div>
+        <div style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>Правит уже идущий период «{period.label}». Новый месяц начинается через «Закрыть период» внизу.</div>
 
         <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>Акцентный цвет</div>
         <div style={{ display: "flex", gap: 10, marginBottom: 18 }}>
@@ -1094,8 +1109,12 @@ function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, o
 
         <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
           <button onClick={onClose} style={{ ...chip, flex: 1, padding: "12px" }}>Отмена</button>
-          <button disabled={saving} onClick={async () => { setSaving(true); await onSave(draft); }} style={{ ...primaryBtn, flex: 1, padding: "12px" }}>{saving ? "…" : "Сохранить"}</button>
+          <button disabled={saving} onClick={trySave} style={{ ...primaryBtn, flex: 1, padding: "12px" }}>{saving ? "…" : "Сохранить"}</button>
         </div>
+        <button onClick={onCloseMonth} style={{
+          width: "100%", marginTop: 12, padding: "12px", borderRadius: 11, cursor: "pointer",
+          background: C.surface2, border: `1px dashed ${C.border}`, color: C.text, fontWeight: 600, fontSize: 13.5,
+        }}>Закрыть период и начать новый →</button>
         <button onClick={() => { onClose(); onLogout(); }} style={{ background: "none", border: "none", color: C.muted, fontSize: 13, width: "100%", marginTop: 14, padding: 6, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
           <Icon name="logout" size={15} color={C.muted} /> Выйти из аккаунта
         </button>
@@ -1565,7 +1584,7 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
           padding: "14px 13px", textAlign: "left", cursor: "pointer",
         }}>
           <div style={{ fontSize: 10.5, letterSpacing: 1, textTransform: "uppercase", color: C.muted }}>Период</div>
-          <div style={{ fontSize: 13.5, fontWeight: 600, color: C.text, marginTop: 7 }}>Закрыть месяц →</div>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: C.text, marginTop: 7 }}>Закрыть период →</div>
         </button>
       </div>
 
