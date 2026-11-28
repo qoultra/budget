@@ -483,7 +483,7 @@ function Tracker({ session, accent, setAccent }) {
 
       {showAdd && <AddSheet onAdd={addSpend} onAddExtra={addExtra} onCharge={chargeToGoal} goals={goals} onClose={() => setShowAdd(false)} />}
       {showSettings && (
-        <SettingsModal period={period} accent={accent} setAccent={setAccent} savingsTotal={savingsTotal}
+        <SettingsModal period={period} accent={accent} setAccent={setAccent} reserved={m.reservedSavings}
           uid={uid} setConfirm={setConfirm} onReopen={reopenPeriod}
           onLogout={() => setConfirm({ title: "Выйти из аккаунта?", message: "Данные сохранены в облаке — при следующем входе всё будет на месте.", confirmText: "Выйти", onYes: () => supabase.auth.signOut() })}
           onClose={() => setShowSettings(false)} onSave={saveSettings} />
@@ -1011,7 +1011,7 @@ function HistoryView({ period, entries, m, onRemove }) {
 }
 
 // ---------- MODALS ----------
-function SettingsModal({ period, accent, setAccent, savingsTotal, uid, setConfirm, onReopen, onLogout, onClose, onSave }) {
+function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, onReopen, onLogout, onClose, onSave }) {
   const [draft, setDraft] = useState({
     label: period.label, income: period.income || "", totalDays: period.totalDays, startISO: period.startISO,
     obligations: (period.obligations && period.obligations.length ? period.obligations : []),
@@ -1025,7 +1025,8 @@ function SettingsModal({ period, accent, setAccent, savingsTotal, uid, setConfir
   }, [uid]);
   const inc = parseNum(draft.income) || 0;
   const oblSum = sumObl(draft.obligations);
-  const living = inc > 0 ? Math.max(0, inc - oblSum - savingsTotal) : period.livingBudget;
+  // та же формула, что coreLiving: доход − обязательные − взнос периода в копилку
+  const living = inc > 0 ? Math.max(0, inc - oblSum - reserved) : period.livingBudget;
 
   return (
     <div style={overlay} onClick={onClose}>
@@ -1055,8 +1056,12 @@ function SettingsModal({ period, accent, setAccent, savingsTotal, uid, setConfir
         {inc > 0 && (
           <div style={{ ...panel, padding: 14, marginTop: 4, marginBottom: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-              <span style={{ color: C.muted }}>Уже в копилке (не трогаем)</span>
-              <span style={{ fontFamily: mono, color: C.green }}>−{eur(savingsTotal)}</span>
+              <span style={{ color: C.muted }}>− Обязательные</span>
+              <span style={{ fontFamily: mono, color: C.red }}>−{eur(oblSum)}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginTop: 4 }}>
+              <span style={{ color: C.muted }}>− Сразу в копилку (взнос периода)</span>
+              <span style={{ fontFamily: mono, color: C.green }}>−{eur(reserved)}</span>
             </div>
             <div style={{ height: 1, background: C.border, margin: "8px 0" }} />
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
