@@ -204,7 +204,7 @@ function Tracker({ session, accent, setAccent }) {
     const { data: con } = await supabase.from("contributions").select("*")
       .eq("user_id", uid).order("created_at", { ascending: false });
     setContribs((con ?? []).map((r) => ({ id: r.id, goalId: r.goal_id, amount: Number(r.amount),
-      source: r.source, sourceId: r.source_id, note: r.note || "", createdAt: r.created_at })));
+      source: r.source, sourceId: r.source_id, note: r.note || "", createdAt: r.created_at, periodId: r.period_id })));
 
     setLoaded(true);
   }, [uid]);
@@ -279,11 +279,11 @@ function Tracker({ session, accent, setAccent }) {
     } else if (target === "savings") {
       await supabase.from("incomes").update({ status: "savings", period_id: null, goal_id: goalId }).eq("id", income.id);
       const { data } = await supabase.from("contributions").insert({
-        user_id: uid, goal_id: goalId, amount: income.amount, source: "income", source_id: income.id,
+        user_id: uid, goal_id: goalId, amount: income.amount, source: "income", source_id: income.id, period_id: period.id,
       }).select().single();
       setIncomes((prev) => prev.map((i) => i.id === income.id ? { ...i, status: "savings", periodId: null, goalId } : i));
       if (data) setContribs((prev) => [{ id: data.id, goalId, amount: Number(data.amount), source: "income",
-        sourceId: income.id, note: "", createdAt: data.created_at }, ...prev]);
+        sourceId: income.id, note: "", createdAt: data.created_at, periodId: period.id }, ...prev]);
     } else {
       await supabase.from("incomes").update({ status: "pending", period_id: null, goal_id: null }).eq("id", income.id);
       setIncomes((prev) => prev.map((i) => i.id === income.id ? { ...i, status: "pending", periodId: null, goalId: null } : i));
@@ -319,11 +319,12 @@ function Tracker({ session, accent, setAccent }) {
   };
   const contribute = async (goalId, amount, note, source = "manual") => {
     const n = parseNum(amount); if (!isFinite(n) || n === 0) return;
+    // period_id — явная привязка к текущему периоду (движение в день старта раньше уезжало не туда)
     const { data } = await supabase.from("contributions").insert({
-      user_id: uid, goal_id: goalId, amount: n, source, note: note || null,
+      user_id: uid, goal_id: goalId, amount: n, source, note: note || null, period_id: period.id,
     }).select().single();
     if (data) setContribs((prev) => [{ id: data.id, goalId, amount: Number(data.amount), source,
-      sourceId: null, note: note || "", createdAt: data.created_at }, ...prev]);
+      sourceId: null, note: note || "", createdAt: data.created_at, periodId: period.id }, ...prev]);
   };
   const removeContribution = async (id) => {
     setContribs((prev) => prev.filter((c) => c.id !== id));
@@ -343,26 +344,23 @@ function Tracker({ session, accent, setAccent }) {
     const moveToGoal = leftover > 0 && goalFor ? Math.min(Math.max(0, leftoverMove), leftover) : 0;
     if (moveToGoal > 0) {
       await supabase.from("contributions").insert({
-        user_id: uid, goal_id: goalFor, amount: moveToGoal, source: "month_close", note: "Остаток периода",
+        user_id: uid, goal_id: goalFor, amount: moveToGoal, source: "month_close", note: "Остаток периода", period_id: period.id,
       });
     }
-    // перерасход покрывается из копилки
-    if (leftover < -0.005 && goalFor) {
-      await supabase.from("contributions").insert({
-        user_id: uid, goal_id: goalFor, amount: leftover, source: "oneoff", note: "Перерасход периода",
-      });
-    }
+    // перерасход не списывается из копилки: он становится долгом нового периода
+    // и вычитается из «на жизнь» (доход вводится полный)
+    const debt = leftover < -0.005 ? -leftover : 0;
     const inc = parseNum(np.income) || 0;
     const obl = (np.obligations || []).filter((o) => (parseNum(o.amount) || 0) > 0)
       .map((o) => ({ name: o.name || "Расход", amount: parseNum(o.amount) || 0 }));
     const save = parseNum(np.startSavings) || 0;
-    const living = Math.max(0, inc - sumObl(obl) - save);
+    const living = Math.max(0, inc - sumObl(obl) - save - debt);
 
     await supabase.from("periods").update({ status: "closed" }).eq("id", period.id);
     const { data: newPer } = await supabase.from("periods").insert({
       user_id: uid, label: np.label || "Новый период", living_budget: living,
       total_days: parseInt(np.days) || 30, start_date: todayStr(), status: "active",
-      income: inc, obligations: obl, reserved_savings: save,
+      income: inc, obligations: obl, reserved_savings: save, debt,
     }).select().single();
     // неотложенный плюс переходит в бюджет нового периода
     const carry = Math.round((leftover - moveToGoal) * 100) / 100;
@@ -372,9 +370,9 @@ function Tracker({ session, accent, setAccent }) {
         status: "budget", period_id: newPer.id,
       });
     }
-    if (save > 0 && np.startGoal) {
+    if (save > 0 && np.startGoal && newPer) {
       await supabase.from("contributions").insert({
-        user_id: uid, goal_id: np.startGoal, amount: save, source: "period_start", note: "Из зарплаты",
+        user_id: uid, goal_id: np.startGoal, amount: save, source: "period_start", note: "Из зарплаты", period_id: newPer.id,
       });
     }
     setShowClose(false);
@@ -397,7 +395,7 @@ function Tracker({ session, accent, setAccent }) {
     // для текущего периода "отложено" = то, что уже лежит в копилках (не трогаем, не дублируем)
     // «отложено» больше не пересчитывается от живой копилки — математика датированная
     const reserved = period.reservedSavings;
-    const living = inc > 0 ? Math.max(0, inc - sumObl(obl) - sumObl(period.extras) - reserved) : period.livingBudget;
+    const living = inc > 0 ? Math.max(0, inc - sumObl(obl) - sumObl(period.extras) - reserved - (period.debt || 0)) : period.livingBudget;
     const patch = {
       label: draft.label || period.label, totalDays: parseInt(draft.totalDays) || period.totalDays,
       startISO: draft.startISO || period.startISO, income: inc, obligations: obl,
@@ -493,7 +491,7 @@ function Tracker({ session, accent, setAccent }) {
           onClose={() => setRouteFor(null)} />
       )}
       {showClose && (
-        <CloseMonthModal m={m} goals={goals} contribs={contribs}
+        <CloseMonthModal m={m} period={period} goals={goals} contribs={contribs}
           onClose={() => setShowClose(false)} onConfirm={closeMonth} />
       )}
       {confirm && (
@@ -1020,7 +1018,8 @@ function SettingsModal({ period, accent, setAccent, reserved, setConfirm, onClos
   const inc = parseNum(draft.income) || 0;
   const oblSum = sumObl(draft.obligations);
   // та же формула, что coreLiving: доход − обязательные − взнос периода в копилку
-  const living = inc > 0 ? Math.max(0, inc - oblSum - reserved) : period.livingBudget;
+  const debt = period.debt || 0;
+  const living = inc > 0 ? Math.max(0, inc - oblSum - reserved - debt) : period.livingBudget;
   // правка дохода/обязательных/дат задним числом переписывает расклад уже идущего периода —
   // это не «новый месяц», поэтому спрашиваем отдельно
   const backdated = Math.abs(inc - (period.income || 0)) > 0.005
@@ -1067,6 +1066,12 @@ function SettingsModal({ period, accent, setAccent, reserved, setConfirm, onClos
               <span style={{ color: C.muted }}>− Обязательные</span>
               <span style={{ fontFamily: mono, color: C.red }}>−{eur(oblSum)}</span>
             </div>
+            {debt > 0.005 && (
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginTop: 4 }}>
+                <span style={{ color: C.muted }}>− Долг прошлого периода</span>
+                <span style={{ fontFamily: mono, color: C.red }}>−{eur(debt)}</span>
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginTop: 4 }}>
               <span style={{ color: C.muted }}>− Сразу в копилку (взнос периода)</span>
               <span style={{ fontFamily: mono, color: C.green }}>−{eur(reserved)}</span>
@@ -1114,8 +1119,13 @@ function GoalPicker({ goals, contribs, onPick, onClose }) {
   );
 }
 
-function CloseMonthModal({ m, goals, contribs, onClose, onConfirm }) {
+function CloseMonthModal({ m, period, goals, contribs, onClose, onConfirm }) {
+  // итог старого периода: расклад − потрачено. минус = долг, уходит в новый период;
+  // плюс — в копилку или в бюджет нового периода
   const leftover = Math.round(m.remainingBudget * 100) / 100;
+  const debt = leftover < -0.005 ? -leftover : 0;
+  const hasGoals = goals.length > 0;
+  const [mode, setMode] = useState(hasGoals ? "savings" : "budget"); // savings | budget
   const [move, setMove] = useState(leftover > 0 ? leftover.toFixed(2) : "");
   const [leftoverGoal, setLeftoverGoal] = useState(goals[0]?.id || "");
 
@@ -1130,50 +1140,79 @@ function CloseMonthModal({ m, goals, contribs, onClose, onConfirm }) {
   const inc = parseNum(income) || 0;
   const oblSum = sumObl(obligations);
   const save = parseNum(startSavings) || 0;
-  const living = Math.max(0, inc - oblSum - save);
+  const moveToGoal = leftover > 0 && hasGoals && mode === "savings" ? Math.min(Math.max(0, parseNum(move) || 0), leftover) : 0;
+  const carry = leftover > 0 ? Math.round((leftover - moveToGoal) * 100) / 100 : 0;
+  const living = Math.max(0, inc - oblSum - save - debt);
+  const nDays = parseInt(days) || 30;
 
   const confirm = async () => {
     setBusy(true);
     await onConfirm({
-      leftoverMove: parseNum(move) > 0 ? parseNum(move) : 0,
+      leftoverMove: moveToGoal,
       leftoverGoal: leftoverGoal || null,
       np: { label, income, obligations, days, startSavings, startGoal: startGoal || null },
     });
   };
 
+  const Row = ({ k, v, c, sign }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}>
+      <span style={{ color: C.muted }}>{k}</span><span style={{ fontFamily: mono, color: c || C.text }}>{sign || ""}{eur(v)}</span>
+    </div>
+  );
+  const seg = (active) => ({ ...miniBtn, flex: 1, padding: "10px 8px", fontSize: 12.5,
+    background: active ? "var(--accent, #3B82F6)" : C.surface2, color: active ? "#fff" : C.text, borderColor: active ? "transparent" : C.border });
+
   return (
     <div style={overlay} onClick={onClose}>
       <div style={{ ...modal, maxHeight: "90vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
         <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>Закрыть период</div>
-        <div style={{ fontSize: 12, color: C.muted, marginBottom: 14 }}>Сначала — остаток текущего, потом — расклад нового месяца.</div>
+        <div style={{ fontSize: 12, color: C.muted, marginBottom: 14 }}>Сначала — итог «{period.label}», потом — расклад нового месяца.</div>
 
         <div style={{ ...panel, padding: 14, marginBottom: 14 }}>
-          <div style={{ fontSize: 12, color: C.muted }}>Остаток текущего периода</div>
-          <div style={{ fontFamily: mono, fontWeight: 700, fontSize: 24, color: leftover > 0 ? C.green : leftover < 0 ? C.red : C.muted, marginTop: 4 }}>{eur(leftover)}</div>
-          {leftover < -0.005 && (
-            <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>Перерасход спишется из копилки, чтобы баланс сходился с банком.</div>
+          <div style={{ fontSize: 12, color: C.muted }}>Итог периода «{period.label}»</div>
+          <Row k="Расклад на жизнь" v={m.effectiveLiving} />
+          <Row k="− Потрачено" v={m.totalSpent} c={C.red} sign="−" />
+          <div style={{ height: 1, background: C.border, margin: "6px 0" }} />
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+            <span style={{ fontWeight: 600 }}>{debt > 0 ? "Долг" : "Остаток"}</span>
+            <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 22, color: leftover > 0.005 ? C.green : leftover < -0.005 ? C.red : C.muted }}>{eur(leftover)}</span>
+          </div>
+          {debt > 0 && (
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 8, lineHeight: 1.45 }}>
+              Долг перейдёт в новый период и вычтется из «на жизнь». Зарплату ниже вводи полностью — уменьшать её вручную не нужно.
+            </div>
           )}
           {leftover > 0.005 && (
-            <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>Что не отложишь — перейдёт в бюджет нового периода.</div>
-          )}
-          {goals.length > 0 && leftover > 0 && (
             <div style={{ marginTop: 10 }}>
-              <Field label="Отложить остаток в копилку, €" value={move} onChange={setMove} />
-              <select value={leftoverGoal} onChange={(e) => setLeftoverGoal(e.target.value)} style={inputStyle}>
-                {goals.map((g) => (<option key={g.id} value={g.id}>{g.name} · {eur(goalBalance(g, contribs))}</option>))}
-              </select>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Куда остаток</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {hasGoals && <button onClick={() => setMode("savings")} style={seg(mode === "savings")}>В копилку</button>}
+                <button onClick={() => setMode("budget")} style={seg(mode === "budget")}>В бюджет нового периода</button>
+              </div>
+              {mode === "savings" && hasGoals && (
+                <div style={{ marginTop: 10 }}>
+                  <Field label="Отложить в копилку, €" value={move} onChange={setMove} />
+                  <select value={leftoverGoal} onChange={(e) => setLeftoverGoal(e.target.value)} style={inputStyle}>
+                    {goals.map((g) => (<option key={g.id} value={g.id}>{g.name} · {eur(goalBalance(g, contribs))}</option>))}
+                  </select>
+                  {carry > 0.005 && <div style={{ fontSize: 11.5, color: C.faint, marginTop: 6 }}>остальные {eur(carry)} перейдут в бюджет нового периода</div>}
+                </div>
+              )}
+              {mode === "budget" && (
+                <div style={{ fontSize: 11.5, color: C.faint, marginTop: 8 }}>{eur(leftover)} добавятся к «на жизнь» нового периода и размажутся по его дням</div>
+              )}
             </div>
           )}
         </div>
 
         <div style={{ ...label, marginBottom: 10 }}>Новый месяц</div>
         <Field label="Название (Сентябрь…)" value={label} type="text" onChange={setLabel} />
-        <Field label="Пришла зарплата, €" value={income} onChange={setIncome} />
+        <Field label="Пришла зарплата, € (полностью)" value={income} onChange={setIncome} />
 
         <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Обязательные расходы</div>
         <ObligationList items={obligations} onChange={setObligations} />
 
-        {goals.length > 0 && (
+        {hasGoals && (
           <div style={{ marginTop: 4 }}>
             <Field label="Сразу в копилку, € (необязательно)" value={startSavings} onChange={setStartSavings} />
             {save > 0 && (
@@ -1186,23 +1225,17 @@ function CloseMonthModal({ m, goals, contribs, onClose, onConfirm }) {
         <Field label="Дней в периоде" value={days} onChange={setDays} />
 
         <div style={{ ...panel, padding: 14, marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}>
-            <span style={{ color: C.muted }}>Зарплата</span><span style={{ fontFamily: mono }}>{eur(inc)}</span>
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}>
-            <span style={{ color: C.muted }}>− Обязательные</span><span style={{ fontFamily: mono, color: C.red }}>−{eur(oblSum)}</span>
-          </div>
-          {save > 0 && (
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0" }}>
-              <span style={{ color: C.muted }}>− В копилку</span><span style={{ fontFamily: mono, color: C.green }}>−{eur(save)}</span>
-            </div>
-          )}
+          <Row k="Зарплата" v={inc} />
+          <Row k="− Обязательные" v={oblSum} c={C.red} sign="−" />
+          {debt > 0 && <Row k="− Долг прошлого периода" v={debt} c={C.red} sign="−" />}
+          {save > 0 && <Row k="− В копилку" v={save} c={C.green} sign="−" />}
           <div style={{ height: 1, background: C.border, margin: "8px 0" }} />
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
             <span style={{ fontWeight: 600 }}>На жизнь</span>
             <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 18, color: "var(--accent, #3B82F6)" }}>{eur(living)}</span>
           </div>
-          <div style={{ textAlign: "right", fontSize: 11.5, color: C.muted, marginTop: 2 }}>≈ {eur(living / (parseInt(days) || 30))}/день</div>
+          {carry > 0.005 && <Row k="+ Остаток прошлого периода" v={carry} c={C.green} sign="+" />}
+          <div style={{ textAlign: "right", fontSize: 11.5, color: C.muted, marginTop: 2 }}>≈ {eur((living + carry) / nDays)}/день</div>
         </div>
 
         <div style={{ display: "flex", gap: 8 }}>
@@ -1262,6 +1295,7 @@ function BreakdownCard({ period, income, budgetIncome, obligations, extras, ownS
             ))}
           </>
         )}
+        {(period.debt || 0) > 0.005 && <Row k="Долг прошлого периода" v={period.debt} c={C.red} sign="−" />}
         {ownSavings > 0.005 && <Row k="Отложено в копилку" v={ownSavings} c={C.green} sign="−" />}
         {savedSum > 0.005 && <Row k="✨ Сэкономлено в копилку" v={savedSum} c={C.green} sign="−" />}
         {oneoffSpent > 0.005 && <Row k="Разовое из копилки" v={oneoffSpent} c={C.amber} sign="−" />}
@@ -1813,12 +1847,13 @@ function ArchivePeriodCard({ p, open, onToggle, incomes, setConfirm, onReopen })
             <div style={{ ...label, marginBottom: 4 }}>Расклад</div>
             <Row k="Пришло за период" v={p.income} />
             <Row k={`Обязательные (${(p.obligations || []).length})`} v={sumObl(p.obligations)} c={C.red} sign="−" />
+            {(p.debt || 0) > 0.005 && <Row k="Долг прошлого периода" v={p.debt} c={C.red} sign="−" />}
             {p.toSavings > 0.005 && <Row k="В копилку из зарплаты и остатка" v={p.toSavings} c={C.green} sign="−" />}
             {p.budgetIncome > 0.005 && <Row k="Поступления в бюджет" v={p.budgetIncome} c={C.green} sign="+" />}
             {p.extrasSum > 0.005 && <Row k={`Разовые из жизни (${(p.extras || []).length})`} v={p.extrasSum} c={C.amber} sign="−" />}
             {Math.abs(p.manualSum) > 0.005 && <Row k={p.manualSum > 0 ? "Переведено в копилку" : "Взято из копилки в бюджет"} v={Math.abs(p.manualSum)} c={p.manualSum > 0 ? C.green : C.text} sign={p.manualSum > 0 ? "−" : "+"} />}
             {p.savedSum > 0.005 && <Row k="✨ Сэкономлено в копилку" v={p.savedSum} c={C.green} sign="−" />}
-            {p.oneoffSpent > 0.005 && <Row k="Разовое из копилки (мимо бюджета)" v={p.oneoffSpent} c={C.amber} />}
+            {p.oneoffSpent > 0.005 && <Row k="Разовое из копилки (мимо бюджета)" v={p.oneoffSpent} c={C.amber} sign="−" />}
             <div style={{ height: 1, background: C.border, margin: "6px 0" }} />
             <Row k="На жизнь" v={p.living} />
             <Row k="Потрачено" v={p.spent} c={C.red} sign="−" />

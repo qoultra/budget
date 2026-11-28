@@ -31,7 +31,7 @@ export const rowToPeriod = (per) => ({ id: per.id, label: per.label, livingBudge
   totalDays: per.total_days, startISO: per.start_date,
   income: Number(per.income || 0), obligations: per.obligations || [],
   extras: per.extras || [],
-  reservedSavings: Number(per.reserved_savings || 0) });
+  reservedSavings: Number(per.reserved_savings || 0), debt: Number(per.debt || 0) });
 
 // ---------- math (envelope + доходы, отправленные в бюджет) ----------
 export function computeMath({ period, entries, incomes, contribs, today = todayStr() }) {
@@ -53,10 +53,14 @@ export function computeMath({ period, entries, incomes, contribs, today = todayS
   // разовые расходы, оплаченные «из копилки» (отрицательные взносы source='oneoff').
   // они уменьшают накопления и НЕ должны возвращаться в дневной лимит.
   const oneoffSavings = inPeriod.filter((c) => c.source === "oneoff").reduce((s, c) => s + c.amount, 0);
-  const reservedSavings = period.income > 0 ? periodStartSavings : period.reservedSavings;
+  // взнос периода в копилку — по строке period_start; у самого первого периода (до появления
+  // contributions) такой строки нет, там берём сохранённое reserved_savings
+  const startSavings = periodStartSavings > 0 ? periodStartSavings : (period.reservedSavings || 0);
+  const reservedSavings = period.income > 0 ? startSavings : period.reservedSavings;
   const oneoffSum = sumObl(period.extras);
+  // долг прошлого периода (перерасход) вычитается из «на жизнь»: доход вводится полный
   const coreLiving = period.income > 0
-    ? Math.max(0, period.income - sumObl(period.obligations) - periodStartSavings)
+    ? Math.max(0, period.income - sumObl(period.obligations) - startSavings - (period.debt || 0))
     : period.livingBudget;
 
   const budgetIncome = incomes.filter((i) => i.status === "budget" && i.periodId === period.id)
