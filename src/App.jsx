@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { supabase } from "./supabase.js";
-import { pad, todayStr, dateFromISO, daysBetween, addDays, parseNum, sumObl, goalBalance, contribDate, contribInPeriod, computeMath } from "./math.js";
+import { pad, todayStr, dateFromISO, daysBetween, addDays, parseNum, sumObl, goalBalance, contribDate, contribInPeriod, rowToPeriod, computeMath } from "./math.js";
 
 // ---------- palette ----------
 const C = {
@@ -185,11 +185,7 @@ function Tracker({ session, accent, setAccent }) {
       }).select().single();
       per = ins.data;
     }
-    setPeriod({ id: per.id, label: per.label, livingBudget: Number(per.living_budget),
-      totalDays: per.total_days, startISO: per.start_date,
-      income: Number(per.income || 0), obligations: per.obligations || [],
-      extras: per.extras || [],
-      reservedSavings: Number(per.reserved_savings || 0) });
+    setPeriod(rowToPeriod(per));
 
     const { data: ent } = await supabase.from("entries").select("*")
       .eq("user_id", uid).eq("period_id", per.id).order("created_at", { ascending: false });
@@ -449,7 +445,8 @@ function Tracker({ session, accent, setAccent }) {
         <FeedScreen feedSub={feedSub} setFeedSub={setFeedSub} period={period}
           entries={entries} incomes={incomes} contribs={contribs} m={m} savingsTotal={savingsTotal}
           onRemove={removeEntry} addExtra={addExtra} removeExtra={removeExtra}
-          goals={goals} chargeToGoal={chargeToGoal} onCloseMonth={() => setShowClose(true)} />
+          goals={goals} chargeToGoal={chargeToGoal} onCloseMonth={() => setShowClose(true)}
+          uid={uid} setConfirm={setConfirm} onReopen={reopenPeriod} />
       )}
       {nav === "savings" && (
         <SavingsView goals={goals} contribs={contribs} m={m}
@@ -484,7 +481,7 @@ function Tracker({ session, accent, setAccent }) {
       {showAdd && <AddSheet onAdd={addSpend} onAddExtra={addExtra} onCharge={chargeToGoal} goals={goals} onClose={() => setShowAdd(false)} />}
       {showSettings && (
         <SettingsModal period={period} accent={accent} setAccent={setAccent} reserved={m.reservedSavings}
-          uid={uid} setConfirm={setConfirm} onReopen={reopenPeriod}
+          setConfirm={setConfirm}
           onCloseMonth={() => { setShowSettings(false); setShowClose(true); }}
           onLogout={() => setConfirm({ title: "Выйти из аккаунта?", message: "Данные сохранены в облаке — при следующем входе всё будет на месте.", confirmText: "Выйти", onYes: () => supabase.auth.signOut() })}
           onClose={() => setShowSettings(false)} onSave={saveSettings} />
@@ -1012,18 +1009,12 @@ function HistoryView({ period, entries, m, onRemove }) {
 }
 
 // ---------- MODALS ----------
-function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, onReopen, onCloseMonth, onLogout, onClose, onSave }) {
+function SettingsModal({ period, accent, setAccent, reserved, setConfirm, onCloseMonth, onLogout, onClose, onSave }) {
   const [draft, setDraft] = useState({
     label: period.label, income: period.income || "", totalDays: period.totalDays, startISO: period.startISO,
     obligations: (period.obligations && period.obligations.length ? period.obligations : []),
   });
   const [saving, setSaving] = useState(false);
-  const [closed, setClosed] = useState([]);
-  useEffect(() => {
-    supabase.from("periods").select("*").eq("user_id", uid).eq("status", "closed")
-      .order("created_at", { ascending: false })
-      .then(({ data }) => setClosed(data || []));
-  }, [uid]);
   const inc = parseNum(draft.income) || 0;
   const oblSum = sumObl(draft.obligations);
   // та же формула, что coreLiving: доход − обязательные − взнос периода в копилку
@@ -1082,27 +1073,6 @@ function SettingsModal({ period, accent, setAccent, reserved, uid, setConfirm, o
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
               <span style={{ fontWeight: 600 }}>На жизнь</span>
               <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 18, color: "var(--accent, #3B82F6)" }}>{eur(living)}</span>
-            </div>
-          </div>
-        )}
-
-        {closed.length > 0 && (
-          <div style={{ marginTop: 6, marginBottom: 14, borderTop: `1px solid ${C.border}`, paddingTop: 14 }}>
-            <div style={{ fontSize: 12, color: C.muted, marginBottom: 10 }}>Прошлые периоды</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {closed.map((p) => (
-                <div key={p.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 11, padding: "10px 12px" }}>
-                  <div>
-                    <div style={{ fontSize: 13.5 }}>{p.label}</div>
-                    <div style={{ fontSize: 11, color: C.faint }}>с {prettyDate(p.start_date)} · {p.total_days} дн.</div>
-                  </div>
-                  <button onClick={() => setConfirm({
-                    title: `Вернуть период «${p.label}»?`,
-                    message: "Он станет активным, а текущий уйдёт в архив. Данные обоих сохранятся.",
-                    confirmText: "Вернуть", onYes: () => onReopen(p.id),
-                  })} style={{ ...miniBtn, padding: "8px 12px", fontSize: 12 }}>Сделать активным</button>
-                </div>
-              ))}
             </div>
           </div>
         )}
@@ -1513,7 +1483,7 @@ function BalanceCard({ total, savings, obligations, living, pending, hasIncome }
 }
 
 // ---------- FEED screen (лента + баланс + календарь + график) ----------
-function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m, savingsTotal, onRemove, addExtra, removeExtra, goals, chargeToGoal, onCloseMonth }) {
+function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m, savingsTotal, onRemove, addExtra, removeExtra, goals, chargeToGoal, onCloseMonth, uid, setConfirm, onReopen }) {
   const [open, setOpen] = useState(null); // breakdown | oneoff | forecast | cal | chart | balance
   const obligations = period.obligations || [];
   const extras = period.extras || [];
@@ -1547,17 +1517,6 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
   );
 
   const closeModal = () => setOpen(null);
-  const Sheet = ({ title, children }) => (
-    <div style={{ ...overlay, alignItems: "flex-end", padding: 0 }} onClick={closeModal}>
-      <div style={{ ...sheet, maxHeight: "86vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-          <div style={{ fontSize: 16, fontWeight: 700 }}>{title}</div>
-          <button onClick={closeModal} style={{ ...miniBtn, padding: "7px 10px", display: "flex" }}><Icon name="close" size={15} color={C.muted} /></button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
 
   return (
     <>
@@ -1579,12 +1538,13 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
         <Tile id="oneoff" title="Разовые" value={oneoffTotal > 0.005 ? "−" + eur(oneoffTotal) : "0 €"} color={oneoffTotal > 0.005 ? C.amber : C.muted} sub={`${extras.length + periodOneoffs.length} шт.`} />
         <Tile id="cal" title="Календарь" value={prettyDate(m.today)} sub="дни месяца" />
         <Tile id="chart" title="График" value={eur(m.totalSpent)} sub="всего потрачено" />
+        <Tile id="archive" title="Архив" value={prettyDate(period.startISO)} sub="прошлые периоды" />
         <button onClick={onCloseMonth} style={{
-          background: C.surface2, border: `1px dashed ${C.border}`, borderRadius: 16,
+          gridColumn: "1 / -1", background: C.surface2, border: `1px dashed ${C.border}`, borderRadius: 16,
           padding: "14px 13px", textAlign: "left", cursor: "pointer",
         }}>
-          <div style={{ fontSize: 10.5, letterSpacing: 1, textTransform: "uppercase", color: C.muted }}>Период</div>
-          <div style={{ fontSize: 13.5, fontWeight: 600, color: C.text, marginTop: 7 }}>Закрыть период →</div>
+          <div style={{ fontSize: 10.5, letterSpacing: 1, textTransform: "uppercase", color: C.muted }}>Период · {period.label}</div>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: C.text, marginTop: 7 }}>Закрыть период и начать новый →</div>
         </button>
       </div>
 
@@ -1606,13 +1566,13 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
 
       {/* modals */}
       {open === "balance" && (
-        <Sheet title="Текущий баланс">
+        <Sheet title="Текущий баланс" onClose={closeModal}>
           <BalanceCard total={total} savings={savingsTotal} obligations={reservedObl}
             living={m.remainingBudget} pending={pending} hasIncome={period.income > 0} />
         </Sheet>
       )}
       {open === "breakdown" && (
-        <Sheet title="Откуда взялся бюджет">
+        <Sheet title="Откуда взялся бюджет" onClose={closeModal}>
           <BreakdownCard period={period} income={period.income} budgetIncome={m.budgetIncome}
             obligations={period.obligations} extras={period.extras} ownSavings={m.reservedSavings}
             oneoffSpent={m.oneoffSpent} extraSavings={Math.max(0, savingsTotal - m.reservedSavings)}
@@ -1620,13 +1580,13 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
         </Sheet>
       )}
       {open === "oneoff" && (
-        <Sheet title="Разовые расходы">
+        <Sheet title="Разовые расходы" onClose={closeModal}>
           <OneoffCard extras={period.extras || []} addExtra={addExtra} removeExtra={removeExtra}
             goals={goals} onCharge={chargeToGoal} />
         </Sheet>
       )}
       {open === "forecast" && (
-        <Sheet title="Прогноз">
+        <Sheet title="Прогноз" onClose={closeModal}>
           <div style={panel}>
             <div style={{ fontSize: 12, color: C.muted }}>Остаток к концу периода — это можно будет отложить в копилку</div>
             <div style={{ fontFamily: mono, fontWeight: 700, fontSize: 34, color: m.projectedLeftover < 0 ? C.red : "var(--accent, #3B82F6)", marginTop: 8, letterSpacing: -0.5 }}>
@@ -1640,16 +1600,219 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
         </Sheet>
       )}
       {open === "cal" && (
-        <Sheet title="Календарь">
+        <Sheet title="Календарь" onClose={closeModal}>
           <CalendarView period={period} entries={entries} m={m} />
         </Sheet>
       )}
       {open === "chart" && (
-        <Sheet title="График">
+        <Sheet title="График" onClose={closeModal}>
           <ChartView period={period} entries={entries} m={m} />
         </Sheet>
       )}
+      {open === "archive" && (
+        <Sheet title="Архив периодов" onClose={closeModal}>
+          <ArchiveView uid={uid} activePeriod={period} activeM={m} incomes={incomes} contribs={contribs}
+            setConfirm={setConfirm} onReopen={onReopen} />
+        </Sheet>
+      )}
     </>
+  );
+}
+
+// нижний лист (общий для плиток ленты)
+function Sheet({ title, onClose, children }) {
+  return (
+    <div style={{ ...overlay, alignItems: "flex-end", padding: 0 }} onClick={onClose}>
+      <div style={{ ...sheet, maxHeight: "86vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>{title}</div>
+          <button onClick={onClose} style={{ ...miniBtn, padding: "7px 10px", display: "flex" }}><Icon name="close" size={15} color={C.muted} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ---------- ARCHIVE · закрытые периоды, только чтение ----------
+function ArchiveView({ uid, activePeriod, activeM, incomes, contribs, setConfirm, onReopen }) {
+  const [closed, setClosed] = useState(null);     // строки periods со статусом closed
+  const [entriesBy, setEntriesBy] = useState({}); // period_id → траты
+  const [openId, setOpenId] = useState(null);
+  const [showTable, setShowTable] = useState(false);
+
+  useEffect(() => {
+    let stop = false;
+    (async () => {
+      const { data: per } = await supabase.from("periods").select("*")
+        .eq("user_id", uid).eq("status", "closed").order("start_date", { ascending: true });
+      const ids = (per || []).map((p) => p.id);
+      const { data: ent } = ids.length
+        ? await supabase.from("entries").select("*").eq("user_id", uid).in("period_id", ids)
+        : { data: [] };
+      if (stop) return;
+      const by = {};
+      (ent || []).forEach((r) => { (by[r.period_id] ||= []).push({ id: r.id, date: r.spent_on, amount: Number(r.amount) }); });
+      setEntriesBy(by); setClosed(per || []);
+    })();
+    return () => { stop = true; };
+  }, [uid]);
+
+  // сводка по периоду: расклад берём из computeMath (от «сегодня» не зависит), потрачено — просто сумма трат
+  const summarize = (p, ents, nextStartISO) => {
+    const pp = { ...p, nextStartISO };
+    const plannedEnd = addDays(p.startISO, p.totalDays - 1);
+    const endISO = nextStartISO && nextStartISO <= plannedEnd ? addDays(nextStartISO, -1) : plannedEnd;
+    const m = computeMath({ period: pp, entries: ents, incomes, contribs, today: endISO });
+    const inP = contribs.filter((c) => contribInPeriod(c, pp));
+    const spent = ents.reduce((s, e) => s + e.amount, 0);
+    const extrasSum = sumObl(p.extras);
+    return {
+      ...pp, endISO, days: daysBetween(p.startISO, endISO) + 1, entries: ents, inP,
+      living: m.effectiveLiving, spent, result: m.effectiveLiving - spent,
+      extrasSum, oneoffSpent: m.oneoffSpent, budgetIncome: m.budgetIncome, savedSum: m.savedSum,
+      manualSum: inP.filter((c) => c.source === "manual").reduce((s, c) => s + c.amount, 0),
+      toSavings: inP.filter((c) => c.source === "period_start" || c.source === "month_close").reduce((s, c) => s + c.amount, 0),
+    };
+  };
+
+  const periods = useMemo(() => {
+    if (!closed) return [];
+    const list = closed.map(rowToPeriod);
+    const starts = [...list.map((p) => p.startISO), activePeriod.startISO].sort();
+    return list.map((p) => {
+      const next = starts.find((s) => s > p.startISO) || null;
+      return summarize(p, entriesBy[p.id] || [], next);
+    }).reverse();
+  }, [closed, entriesBy, incomes, contribs, activePeriod]);
+
+  if (!closed) return <div style={{ color: C.muted, fontSize: 14, padding: "22px 0", textAlign: "center" }}>Загрузка…</div>;
+  if (periods.length === 0) return <div style={{ color: C.muted, fontSize: 14, padding: "22px 0", textAlign: "center" }}>Закрытых периодов пока нет.</div>;
+
+  const current = {
+    id: activePeriod.id, label: activePeriod.label, startISO: activePeriod.startISO, days: activePeriod.totalDays,
+    living: activeM.effectiveLiving, spent: activeM.totalSpent, result: activeM.remainingBudget,
+    extrasSum: sumObl(activePeriod.extras), oneoffSpent: activeM.oneoffSpent, savedSum: activeM.savedSum,
+    toSavings: activeM.reservedSavings, active: true,
+  };
+  const rows = [current, ...periods];
+  const Th = ({ children, right }) => <th style={{ fontWeight: 500, color: C.faint, fontSize: 10, textTransform: "uppercase", letterSpacing: 0.5, padding: "4px 8px", textAlign: right ? "right" : "left" }}>{children}</th>;
+  const Td = ({ children, c, right = true }) => <td style={{ fontFamily: mono, fontSize: 12, color: c || C.text, padding: "6px 8px", textAlign: right ? "right" : "left", borderTop: `1px solid ${C.border}`, whiteSpace: "nowrap" }}>{children}</td>;
+
+  return (
+    <>
+      <button onClick={() => setShowTable(!showTable)} style={{ ...miniBtn, width: "100%", padding: "11px", marginBottom: 12 }}>
+        {showTable ? "Скрыть сравнение" : "Сравнить периоды"}
+      </button>
+      {showTable && (
+        <div style={{ ...panel, padding: "8px 4px", marginBottom: 12, overflowX: "auto" }}>
+          <table style={{ borderCollapse: "collapse", width: "100%" }}>
+            <thead><tr><Th>Период</Th><Th right>На жизнь</Th><Th right>Потрачено</Th><Th right>/день</Th><Th right>Разовые</Th><Th right>Итог</Th><Th right>В копилку</Th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <Td right={false} c={r.active ? "var(--accent, #3B82F6)" : C.muted}>{prettyDate(r.startISO)}{r.active ? " · идёт" : ""}</Td>
+                  <Td>{eur(r.living)}</Td>
+                  <Td>{eur(r.spent)}</Td>
+                  <Td c={C.muted}>{eur(r.spent / Math.max(1, r.days))}</Td>
+                  <Td c={r.extrasSum + r.oneoffSpent > 0.005 ? C.amber : C.muted}>{eur(r.extrasSum + r.oneoffSpent)}</Td>
+                  <Td c={r.result < -0.005 ? C.red : C.green}>{signEur(r.result)}</Td>
+                  <Td c={C.green}>{eur(r.toSavings + r.savedSum)}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {periods.map((p) => (
+          <ArchivePeriodCard key={p.id} p={p} open={openId === p.id} onToggle={() => setOpenId(openId === p.id ? null : p.id)}
+            incomes={incomes} setConfirm={setConfirm} onReopen={onReopen} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ArchivePeriodCard({ p, open, onToggle, incomes, setConfirm, onReopen }) {
+  const Row = ({ k, v, c, sign }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", fontSize: 13 }}>
+      <span style={{ color: C.muted }}>{k}</span>
+      <span style={{ fontFamily: mono, color: c || C.text }}>{sign || ""}{eur(v)}</span>
+    </div>
+  );
+  // операции периода: траты сгруппированы по дням, остальное — по одной строке
+  const ops = useMemo(() => {
+    if (!open) return [];
+    const byDay = {};
+    p.entries.forEach((e) => { byDay[e.date] = (byDay[e.date] || 0) + e.amount; });
+    const spends = Object.entries(byDay).map(([date, amount]) => ({ date, amount: -amount, title: "Траты за день", tag: `${p.entries.filter((e) => e.date === date).length} шт.` }));
+    const srcTag = { income: "в копилку", month_close: "остаток периода · в копилку", period_start: "из зарплаты · в копилку", oneoff: "из копилки", manual: "копилка ↔ бюджет", saved: "✨ сэкономлено · в копилку" };
+    return [
+      ...spends,
+      ...(p.extras || []).map((e) => ({ date: e.date || p.startISO, amount: -(parseNum(e.amount) || 0), title: e.name || "Разовый расход", tag: "разовый" })),
+      ...incomes.filter((i) => i.status === "budget" && i.periodId === p.id).map((i) => ({ date: i.date, amount: i.amount, title: i.source || "Поступление", tag: "в бюджет" })),
+      ...p.inP.filter((c) => c.source !== "income").map((c) => ({ date: contribDate(c) || p.startISO, amount: c.amount, title: c.note || srcTag[c.source] || c.source, tag: srcTag[c.source] })),
+    ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }, [open, p, incomes]);
+
+  return (
+    <div style={panel}>
+      <button onClick={onToggle} style={{ width: "100%", background: "none", padding: 0, textAlign: "left", color: C.text }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>{p.label}</div>
+          <div style={{ fontFamily: mono, fontSize: 16, fontWeight: 700, color: p.result < -0.005 ? C.red : C.green }}>{signEur(p.result)}</div>
+        </div>
+        <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>
+          {prettyDate(p.startISO)} – {prettyDate(p.endISO)} · {p.days} дн. · {p.result < -0.005 ? "долг" : "остаток"}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <MiniStat label="На жизнь" value={eur(p.living)} color={C.text} />
+          <MiniStat label="Потрачено" value={eur(p.spent)} color={p.spent > p.living ? C.red : C.text} />
+          <MiniStat label="В копилку" value={eur(p.toSavings + p.savedSum)} color={C.green} />
+        </div>
+      </button>
+
+      {open && (
+        <>
+          <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 8 }}>
+            <div style={{ ...label, marginBottom: 4 }}>Расклад</div>
+            <Row k="Пришло за период" v={p.income} />
+            <Row k={`Обязательные (${(p.obligations || []).length})`} v={sumObl(p.obligations)} c={C.red} sign="−" />
+            {p.toSavings > 0.005 && <Row k="В копилку из зарплаты и остатка" v={p.toSavings} c={C.green} sign="−" />}
+            {p.budgetIncome > 0.005 && <Row k="Поступления в бюджет" v={p.budgetIncome} c={C.green} sign="+" />}
+            {p.extrasSum > 0.005 && <Row k={`Разовые из жизни (${(p.extras || []).length})`} v={p.extrasSum} c={C.amber} sign="−" />}
+            {Math.abs(p.manualSum) > 0.005 && <Row k={p.manualSum > 0 ? "Переведено в копилку" : "Взято из копилки в бюджет"} v={Math.abs(p.manualSum)} c={p.manualSum > 0 ? C.green : C.text} sign={p.manualSum > 0 ? "−" : "+"} />}
+            {p.savedSum > 0.005 && <Row k="✨ Сэкономлено в копилку" v={p.savedSum} c={C.green} sign="−" />}
+            {p.oneoffSpent > 0.005 && <Row k="Разовое из копилки (мимо бюджета)" v={p.oneoffSpent} c={C.amber} />}
+            <div style={{ height: 1, background: C.border, margin: "6px 0" }} />
+            <Row k="На жизнь" v={p.living} />
+            <Row k="Потрачено" v={p.spent} c={C.red} sign="−" />
+            <Row k={p.result < -0.005 ? "Долг" : "Остаток"} v={p.result} c={p.result < -0.005 ? C.red : C.green} />
+          </div>
+
+          <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 8 }}>
+            <div style={{ ...label, marginBottom: 4 }}>Операции ({ops.length})</div>
+            {ops.map((f, idx) => (
+              <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderTop: idx ? `1px solid ${C.border}` : "none" }}>
+                <div>
+                  <div style={{ fontSize: 13.5 }}>{f.title}</div>
+                  <div style={{ fontSize: 11, color: C.faint }}>{prettyDate(f.date)}{f.tag ? ` · ${f.tag}` : ""}</div>
+                </div>
+                <span style={{ fontFamily: mono, fontSize: 14, color: f.amount >= 0 ? C.green : C.text }}>{signEur(f.amount)}</span>
+              </div>
+            ))}
+          </div>
+
+          <button onClick={() => setConfirm({
+            title: `Вернуть период «${p.label}»?`,
+            message: "Он снова станет активным, а текущий уйдёт в архив. Данные обоих сохранятся. Обычно это не нужно — архив и так показывает всё.",
+            confirmText: "Вернуть", danger: true, onYes: () => onReopen(p.id),
+          })} style={{ background: "none", border: "none", color: C.faint, fontSize: 12, marginTop: 12, padding: 0 }}>Сделать активным…</button>
+        </>
+      )}
+    </div>
   );
 }
 

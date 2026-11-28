@@ -13,9 +13,21 @@ export const goalBalance = (goal, contribs) =>
 
 // дата движения копилки (по created_at)
 export const contribDate = (c) => (c.createdAt || "").slice(0, 10);
-// принадлежит ли движение копилки периоду: по явной привязке, а для старых строк — по дате
-export const contribInPeriod = (c, period) =>
-  c.periodId ? c.periodId === period.id : contribDate(c) >= period.startISO;
+// принадлежит ли движение копилки периоду: по явной привязке, а для старых строк — по дате.
+// period.nextStartISO (есть у закрытых периодов в архиве) ограничивает диапазон сверху.
+export const contribInPeriod = (c, period) => {
+  if (c.periodId) return c.periodId === period.id;
+  const d = contribDate(c);
+  // «остаток периода» пишется в момент закрытия, то есть датой старта следующего — относится к закрытому
+  if (c.source === "month_close") return !!period.nextStartISO && d === period.nextStartISO;
+  return d >= period.startISO && (!period.nextStartISO || d < period.nextStartISO);
+};
+// строка таблицы periods → объект периода в приложении
+export const rowToPeriod = (per) => ({ id: per.id, label: per.label, livingBudget: Number(per.living_budget),
+  totalDays: per.total_days, startISO: per.start_date,
+  income: Number(per.income || 0), obligations: per.obligations || [],
+  extras: per.extras || [],
+  reservedSavings: Number(per.reserved_savings || 0) });
 
 // ---------- math (envelope + доходы, отправленные в бюджет) ----------
 export function computeMath({ period, entries, incomes, contribs, today = todayStr() }) {
