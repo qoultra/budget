@@ -22,6 +22,10 @@ export const contribInPeriod = (c, period) => {
   if (c.source === "month_close") return !!period.nextStartISO && d === period.nextStartISO;
   return d >= period.startISO && (!period.nextStartISO || d < period.nextStartISO);
 };
+// с какого дня размазывать разовый: плановый (бензин, страховка, bollo) — с даты, когда его внесли,
+// чтобы кольцо резервировало деньги заранее; обычный — с даты оплаты
+export const extraFlowDate = (e) => (e.planned && e.addedOn && e.addedOn < (e.date || "")) ? e.addedOn : e.date;
+
 // строка таблицы periods → объект периода в приложении
 export const rowToPeriod = (per) => ({ id: per.id, label: per.label, livingBudget: Number(per.living_budget),
   totalDays: per.total_days, startISO: per.start_date,
@@ -64,7 +68,7 @@ export function computeMath({ period, entries, incomes, contribs, today = todayS
   // пополнение копилки (−) и снятие из копилки (+) — каждый от своей даты
   const idxOf = (iso) => Math.max(0, Math.min(daysBetween(period.startISO, iso || today), period.totalDays - 1));
   const flows = [
-    ...(period.extras || []).map((e) => { const i0 = idxOf(e.date); return { i0, share: -((parseNum(e.amount) || 0) / (period.totalDays - i0)) }; }),
+    ...(period.extras || []).map((e) => { const i0 = idxOf(extraFlowDate(e)); return { i0, share: -((parseNum(e.amount) || 0) / (period.totalDays - i0)) }; }),
     ...incomes.filter((i) => i.status === "budget" && i.periodId === period.id)
       .map((i) => { const i0 = idxOf(i.date); return { i0, share: (i.amount || 0) / (period.totalDays - i0) }; }),
     ...manualMoves.map((c) => { const i0 = idxOf(contribDate(c)); return { i0, share: -(c.amount / (period.totalDays - i0)) }; }),
@@ -72,6 +76,9 @@ export function computeMath({ period, entries, incomes, contribs, today = todayS
   const allowanceForDay = (d) => baselineDaily + flows.reduce((s, f) => s + (d >= f.i0 ? f.share : 0), 0);
   const dailyNow = allowanceForDay(todayIndex);
   const effectiveLiving = livingPool;
+
+  // разовые с датой в будущем ещё не оплачены: из котла уже вычтены, но деньги пока на счету
+  const extrasAhead = (period.extras || []).filter((e) => (e.date || "") > today).reduce((s, e) => s + (parseNum(e.amount) || 0), 0);
 
   const spentToday = entries.filter((e) => e.date === today).reduce((s, e) => s + e.amount, 0);
   const spentBeforeToday = entries.filter((e) => e.date < today).reduce((s, e) => s + e.amount, 0);
@@ -97,7 +104,7 @@ export function computeMath({ period, entries, incomes, contribs, today = todayS
   const status = leftToday < -0.005 || todayAllowance < -0.005 ? "red" : ratio > 1 ? "red" : ratio > 0.75 ? "amber" : "green";
   const endISO = addDays(period.startISO, period.totalDays - 1);
 
-  return { today, todayIndex, daysRemaining, spentToday, totalSpent, remainingBudget, budgetIncome, surplus, savedSum,
+  return { today, todayIndex, daysRemaining, spentToday, totalSpent, remainingBudget, budgetIncome, surplus, savedSum, extrasAhead,
     effectiveLiving, reservedSavings, oneoffSpent: -oneoffSavings, baselineDaily, dailyNow, carryIn, todayAllowance, leftToday, carryTomorrow, tomorrowAllowance,
     projectedTotal, projectedLeftover, ratio, status, endISO };
 }

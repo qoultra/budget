@@ -237,9 +237,11 @@ function Tracker({ session, accent, setAccent }) {
   const removeEntry = async (id) => { setEntries((prev) => prev.filter((e) => e.id !== id)); await supabase.from("entries").delete().eq("id", id); };
 
   // ---- one-off large expenses (не дневные, не плановые) ----
-  const addExtra = async (name, amount, date) => {
+  const addExtra = async (name, amount, date, opts = {}) => {
     const n = parseNum(amount); if (!isFinite(n) || n <= 0 || !period) return;
-    const item = { name: name || "Расход", amount: n, date: date || todayStr() };
+    // need: нужное (true) / по желанию (false); planned: плановый (бензин, страховка, bollo) — размазывается с даты внесения
+    const item = { name: name || "Расход", amount: n, date: date || todayStr(), addedOn: todayStr(),
+      need: opts.need !== false, planned: !!opts.planned };
     const next = [...(period.extras || []), item];
     setPeriod((p) => ({ ...p, extras: next }));
     await supabase.from("periods").update({ extras: next }).eq("id", period.id);
@@ -1254,7 +1256,7 @@ function BreakdownCard({ period, income, budgetIncome, obligations, extras, ownS
             </button>
             {openEx && ex.map((o, i) => (
               <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0 3px 14px", fontSize: 12.5 }}>
-                <span style={{ color: C.faint }}>{o.name}{o.date ? ` · ${prettyDate(o.date)}` : ""}</span>
+                <span style={{ color: C.faint }}>{o.name}{o.date ? ` · ${prettyDate(o.date)}` : ""}{extraTags(o)}</span>
                 <span style={{ fontFamily: mono, color: C.faint }}>{eur(parseNum(o.amount) || 0)}</span>
               </div>
             ))}
@@ -1287,14 +1289,17 @@ function OneoffCard({ extras, addExtra, removeExtra, goals, onCharge }) {
   const [date, setDate] = useState(todayStr());
   const [src, setSrc] = useState("living");
   const [goalId, setGoalId] = useState(goals && goals[0] ? goals[0].id : "");
+  const [need, setNeed] = useState(true);
+  const [planned, setPlanned] = useState(false);
   const hasGoals = goals && goals.length > 0;
   const total = sumObl(extras);
+  const wantTotal = sumObl(extras.filter((e) => e.need === false));
   const sorted = [...extras.map((e, i) => ({ ...e, i }))].sort((a, b) => (a.date < b.date ? 1 : -1));
 
   const submit = async () => {
     if (src === "savings" && goalId) { await onCharge(goalId, amount, name); }
-    else { await addExtra(name, amount, date); }
-    setName(""); setAmount(""); setDate(todayStr()); setSrc("living"); setAdding(false);
+    else { await addExtra(name, amount, date, { need, planned }); }
+    setName(""); setAmount(""); setDate(todayStr()); setSrc("living"); setNeed(true); setPlanned(false); setAdding(false);
   };
 
   return (
@@ -1304,6 +1309,9 @@ function OneoffCard({ extras, addExtra, removeExtra, goals, onCharge }) {
         {total > 0.005 && <div style={{ fontFamily: mono, fontSize: 15, color: C.red }}>−{eur(total)}</div>}
       </div>
       <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>крупные разовые траты (родители, покупка…) — не входят в дневной лимит</div>
+      {wantTotal > 0.005 && (
+        <div style={{ fontSize: 12, color: C.amber, marginTop: 4 }}>из них по желанию: <b style={{ fontFamily: mono }}>{eur(wantTotal)}</b></div>
+      )}
 
       {sorted.length > 0 && (
         <div style={{ marginTop: 10 }}>
@@ -1311,7 +1319,7 @@ function OneoffCard({ extras, addExtra, removeExtra, goals, onCharge }) {
             <div key={e.i} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderTop: `1px solid ${C.border}` }}>
               <div>
                 <div style={{ fontSize: 14 }}>{e.name}</div>
-                <div style={{ fontSize: 11, color: C.faint }}>{e.date ? prettyDate(e.date) : ""}</div>
+                <div style={{ fontSize: 11, color: C.faint }}>{e.date ? prettyDate(e.date) : ""}{extraTags(e)}</div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontFamily: mono, fontSize: 15 }}>{eur(parseNum(e.amount) || 0)}</span>
@@ -1331,6 +1339,7 @@ function OneoffCard({ extras, addExtra, removeExtra, goals, onCharge }) {
             <input type="text" inputMode="decimal" placeholder="Сумма, €" value={amount} onChange={(e) => setAmount(e.target.value)} style={{ ...inputStyle, flex: 1, fontFamily: mono }} />
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ ...inputStyle, flex: 1 }} />
           </div>
+          {src === "living" && <ExtraFlags need={need} setNeed={setNeed} planned={planned} setPlanned={setPlanned} />}
           {hasGoals && (
             <>
               <div style={{ fontSize: 12, color: C.muted, margin: "12px 0 6px" }}>Откуда списать</div>
@@ -1356,6 +1365,29 @@ function OneoffCard({ extras, addExtra, removeExtra, goals, onCharge }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// теги разового: «по желанию» и «плановый»
+const extraTags = (e) => (e.planned ? " · плановый" : "") + (e.need === false ? " · по желанию" : "");
+
+// флаги разового: нужное/по желанию и плановый
+function ExtraFlags({ need, setNeed, planned, setPlanned }) {
+  const seg = (active) => ({ ...miniBtn, flex: 1, padding: "9px", fontSize: 12.5,
+    background: active ? "var(--accent, #3B82F6)" : C.surface2, color: active ? "#fff" : C.text, borderColor: active ? "transparent" : C.border });
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button onClick={() => setNeed(true)} style={seg(need)}>Нужное</button>
+        <button onClick={() => setNeed(false)} style={seg(!need)}>По желанию</button>
+      </div>
+      <button onClick={() => setPlanned(!planned)} style={{ ...miniBtn, width: "100%", marginTop: 6, padding: "9px", fontSize: 12.5, display: "flex", alignItems: "center", gap: 8,
+        background: planned ? "#12241C" : C.surface2, borderColor: planned ? "#1E4436" : C.border }}>
+        <Icon name="check" size={14} color={planned ? C.green : C.faint} />
+        <span style={{ flex: 1, textAlign: "left" }}>Плановый (бензин, страховка, bollo)</span>
+      </button>
+      {planned && <div style={{ fontSize: 11, color: C.faint, marginTop: 5, lineHeight: 1.4 }}>деньги откладываются из дневного лимита уже с сегодняшнего дня, а не с даты оплаты</div>}
     </div>
   );
 }
@@ -1399,22 +1431,22 @@ function AllView({ period, entries, incomes, m, savingsTotal }) {
   const extras = period.extras || [];
   const pending = incomes.filter((i) => i.status === "pending").reduce((s, i) => s + i.amount, 0);
   const reservedObl = sumObl(obligations.filter((o) => !o.paid));
-  const total = savingsTotal + reservedObl + m.remainingBudget + pending;
+  const total = savingsTotal + reservedObl + m.remainingBudget + pending + m.extrasAhead;
 
   const feed = [
     ...entries.map((e) => ({ kind: "spend", date: e.date, amount: -e.amount, title: "Трата" })),
-    ...extras.map((e) => ({ kind: "extra", date: e.date, amount: -(parseNum(e.amount) || 0), title: e.name || "Разовый расход" })),
+    ...extras.map((e) => ({ kind: "extra", date: e.date, amount: -(parseNum(e.amount) || 0), title: e.name || "Разовый расход", tags: extraTags(e) })),
     ...incomes.filter((i) => i.date >= period.startISO || i.status === "pending").map((i) => ({ kind: "income", date: i.date, amount: i.amount, title: i.source || "Поступление", status: i.status })),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
-  const tagFor = (f) => f.kind === "extra" ? "разовый"
+  const tagFor = (f) => f.kind === "extra" ? "разовый" + (f.tags || "")
     : f.kind === "income" ? (f.status === "budget" ? "в бюджет" : f.status === "savings" ? "в копилку" : "не распределено")
     : null;
 
   return (
     <>
       <BalanceCard total={total} savings={savingsTotal} obligations={reservedObl}
-        living={m.remainingBudget} pending={pending} hasIncome={period.income > 0} />
+        living={m.remainingBudget} pending={pending} ahead={m.extrasAhead} hasIncome={period.income > 0} />
 
       <div style={{ ...panel, marginTop: 12 }}>
         <div style={label}>Все операции</div>
@@ -1434,7 +1466,7 @@ function AllView({ period, entries, incomes, m, savingsTotal }) {
   );
 }
 
-function BalanceCard({ total, savings, obligations, living, pending, hasIncome }) {
+function BalanceCard({ total, savings, obligations, living, pending, ahead = 0, hasIncome }) {
   const [bank, setBank] = useState("");
   const b = parseNum(bank);
   const diff = isFinite(b) ? b - total : null;
@@ -1457,6 +1489,7 @@ function BalanceCard({ total, savings, obligations, living, pending, hasIncome }
       <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 8 }}>
         <Row k="В копилках" v={savings} c={C.green} />
         <Row k="Под обязательные" v={obligations} />
+        {ahead > 0.005 && <Row k="Под плановые разовые (ещё не оплачены)" v={ahead} />}
         <Row k="Остаток на жизнь" v={living} c={living < 0 ? C.red : C.text} />
         {pending > 0.005 && <Row k="Не распределено" v={pending} c={C.amber} />}
       </div>
@@ -1489,18 +1522,18 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
   const extras = period.extras || [];
   const pending = incomes.filter((i) => i.status === "pending").reduce((s, i) => s + i.amount, 0);
   const reservedObl = sumObl(obligations.filter((o) => !o.paid));
-  const total = savingsTotal + reservedObl + m.remainingBudget + pending;
+  const total = savingsTotal + reservedObl + m.remainingBudget + pending + m.extrasAhead;
   const oneoffTotal = sumObl(extras) + m.oneoffSpent;
   const periodOneoffs = (contribs || []).filter((c) => c.source === "oneoff" && contribInPeriod(c, period));
   const feed = [
     ...entries.map((e) => ({ kind: "spend", date: e.date, amount: -e.amount, title: "Трата" })),
-    ...extras.map((e) => ({ kind: "extra", date: e.date, amount: -(parseNum(e.amount) || 0), title: e.name || "Разовый расход" })),
+    ...extras.map((e) => ({ kind: "extra", date: e.date, amount: -(parseNum(e.amount) || 0), title: e.name || "Разовый расход", tags: extraTags(e) })),
     ...periodOneoffs.map((c) => ({ kind: "oneoff", date: contribDate(c) || m.today, amount: c.amount, title: c.note || "Разовое из копилки" })),
     ...(contribs || []).filter((c) => c.source === "saved" && contribInPeriod(c, period))
       .map((c) => ({ kind: "saved", date: contribDate(c) || m.today, amount: c.amount, title: "✨ Сэкономлено" })),
     ...incomes.filter((i) => i.date >= period.startISO || i.status === "pending").map((i) => ({ kind: "income", date: i.date, amount: i.amount, title: i.source || "Поступление", status: i.status })),
   ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-  const tagFor = (f) => f.kind === "extra" ? "разовый"
+  const tagFor = (f) => f.kind === "extra" ? "разовый" + (f.tags || "")
     : f.kind === "oneoff" ? "из копилки"
     : f.kind === "saved" ? "в копилку · база не тронута"
     : f.kind === "income" ? (f.status === "budget" ? "в бюджет" : f.status === "savings" ? "в копилку" : "не распределено") : null;
@@ -1568,7 +1601,7 @@ function FeedScreen({ feedSub, setFeedSub, period, entries, incomes, contribs, m
       {open === "balance" && (
         <Sheet title="Текущий баланс" onClose={closeModal}>
           <BalanceCard total={total} savings={savingsTotal} obligations={reservedObl}
-            living={m.remainingBudget} pending={pending} hasIncome={period.income > 0} />
+            living={m.remainingBudget} pending={pending} ahead={m.extrasAhead} hasIncome={period.income > 0} />
         </Sheet>
       )}
       {open === "breakdown" && (
@@ -1880,12 +1913,14 @@ function AddSheet({ onAdd, onAddExtra, onCharge, goals, onClose }) {
   const [kind, setKind] = useState("day");   // day | oneoff | savings
   const [name, setName] = useState("");
   const [goalId, setGoalId] = useState(goals && goals[0] ? goals[0].id : "");
+  const [need, setNeed] = useState(true);
+  const [planned, setPlanned] = useState(false);
   const hasGoals = goals && goals.length > 0;
 
   const submit = () => {
     const n = parseNum(amount); if (!isFinite(n) || n <= 0) return;
     if (kind === "day") onAdd(n);
-    else if (kind === "oneoff") onAddExtra(name, n, todayStr());
+    else if (kind === "oneoff") onAddExtra(name, n, todayStr(), { need, planned });
     else if (kind === "savings" && goalId) onCharge(goalId, n, name);
     onClose();
   };
@@ -1926,6 +1961,7 @@ function AddSheet({ onAdd, onAddExtra, onCharge, goals, onClose }) {
             onChange={(e) => setName(e.target.value)}
             style={{ ...inputStyle, marginTop: 10, fontSize: 15 }} />
         )}
+        {kind === "oneoff" && <ExtraFlags need={need} setNeed={setNeed} planned={planned} setPlanned={setPlanned} />}
         {kind === "savings" && goals.length > 1 && (
           <select value={goalId} onChange={(e) => setGoalId(e.target.value)} style={{ ...inputStyle, marginTop: 8 }}>
             {goals.map((g) => (<option key={g.id} value={g.id}>{g.name}</option>))}
